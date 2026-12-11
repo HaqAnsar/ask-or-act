@@ -4,7 +4,7 @@
 
 Built from the order-intake agent of [fyTruck](https://fytruck.app), a live local-freight marketplace in Los Angeles. The agent reads whatever a business sends (emails, texts, forwarded threads, spreadsheet pastes, PDF pick tickets, photos of handwritten sheets) and turns it into truck dispatches.
 
-📄 **Paper:** [`paper/paper.pdf`](paper/paper.pdf), *Ask or Act? Over-asking, not hallucination, limits LLM agents that turn messy orders into dispatches*
+📄 **Paper (pilot study):** [`paper/paper.pdf`](paper/paper.pdf), *Ask or Act? A pilot study of over-asking in a deployed document-to-action agent*
 
 ## The finding in one picture
 
@@ -77,6 +77,8 @@ Raw Mapbox responses are not redistributed (Mapbox terms); `results/v2/on_map.js
 
 ## Honest notes
 
+- This is a small pilot. Over-asking under permissive prompts has been reported concurrently in other agent settings (e.g. Ambig-DS, arXiv 2605.09698); see the paper's related work and "What this study does not show".
+
 - Orders are synthetic (template generator), so language is less varied than real traffic; defects are explicit, which likely explains perfect detection.
 - One load's truck label was corrected after the main run (22,000 lb is over the agent's own 16,000 lb hotshot limit). No order text changed; see the paper.
 - The blocking flag was proposed after a 12-order pilot showed over-asking, then evaluated on the full benchmark.
@@ -86,7 +88,7 @@ Raw Mapbox responses are not redistributed (Mapbox terms); `results/v2/on_map.js
 
 ```bibtex
 @misc{haq2026askoract,
-  title  = {Ask or Act? Over-asking, not hallucination, limits LLM agents that turn messy orders into dispatches},
+  title  = {Ask or Act? A pilot study of over-asking in a deployed document-to-action agent},
   author = {Haq, Mohammed Ansar Ul},
   year   = {2026},
   url    = {https://github.com/HaqAnsar/ask-or-act}

@@ -13,7 +13,7 @@
 \setlist{nosep,leftmargin=1.2em}
 \input{numbers.tex}
 
-\title{\textbf{Ask or Act? Over-asking, not hallucination, limits LLM agents that turn messy orders into dispatches}}
+\title{\textbf{Ask or Act? A pilot study of over-asking in a deployed document-to-action agent}}
 \author{Mohammed Ansar Ul Haq\\fyTruck, Los Angeles\\\texttt{haqansar@icloud.com}}
 \date{}
 
@@ -34,7 +34,9 @@ addresses. The binding failure is the opposite. The agents raise a question on \
 A one-field change that asks the agent whether its question \emph{blocks} dispatch raises this to \OpusBNatShare{}--\SonnetBNatShare{}
 with \OpusBNatRisk{}--\SonnetBNatRisk{} of booked orders wrong, and lets the cheapest model outperform the most expensive one under the
 original prompt. For ranking orders by risk, the agents' own reports beat an external grounded verifier and self-consistency,
-and combining them adds nothing measurable.
+and combining them adds nothing measurable. These results are a small, synthetic pilot: over-asking under permissive
+prompts has been reported concurrently in other agent settings, and we discuss what this study does and does not show and
+the two open questions it motivates.
 \end{abstract}
 
 \section{Introduction}
@@ -48,15 +50,15 @@ We study the order-intake agent of fyTruck, a live local-freight marketplace in 
 have, and the agent, built on Claude through a tool-use schema, returns structured deliveries (address, items, truck class, date, time
 window, receiver) plus a confidence score and an optional question for the dispatcher. Its product promise is that most orders book themselves.
 
-Much prior work frames the risk of such agents as hallucination \citep{manakul2023selfcheckgpt,kadavath2022know}. We find that, for current
-models on this task, the risk lies elsewhere. Our contributions:
+Much prior work frames the risk of such agents as hallucination \citep{manakul2023selfcheckgpt,kadavath2022know}. In this pilot we find
+that, for current models on this task, the risk lies elsewhere. This is a case study of one deployed agent, not a general result; what it offers:
 \begin{itemize}
 \item \textbf{Ask-or-Act}, a paired counterfactual benchmark for act-versus-ask decisions on document-to-action tasks: six input formats including
 rendered PDFs and photographed handwriting, four classes of dispatch-critical defect, distractors such as cancelled orders in quoted threads,
 and real addresses confirmed by the production geocoder (\S\ref{sec:bench}).
 \item An evaluation of a deployed agent's production prompt across three model sizes, showing near-ceiling extraction, perfect defect detection
 and zero fabrication, but pervasive \emph{over-asking} that caps automation at a third of what is safely achievable (\S\ref{sec:res}).
-\item A one-field schema change, a \texttt{blocking} flag, that recovers \OpusBNatShare{}--\SonnetBNatShare{} of safely bookable orders while
+\item A one-field schema change, a \texttt{blocking} flag (an engineering fix rather than a method), that recovers \OpusBNatShare{}--\SonnetBNatShare{} of safely bookable orders while
 keeping defect recall at \HaikuBAskRecall{}--\SonnetBAskRecall{}, and that makes the cheapest model the best value.
 \item A comparison of four act-or-ask signals (self-report, a grounded verifier using the production geocoder, self-consistency, and a
 learned combination) with bootstrap intervals, including a negative result for external verification.
@@ -71,6 +73,13 @@ shift, training a calibrator on top of the model. We adopt the same metrics for 
 \textbf{LLM uncertainty.} LLMs' verbalized and sampled confidence are informative but miscalibrated \citep{kadavath2022know,xiong2024uncertainty,guo2017calibration};
 agreement across samples \citep{wang2023selfconsistency,kuhn2023semantic,manakul2023selfcheckgpt} is a popular black-box alternative.
 We compare these on a structured-output task, with a verifier that checks outputs against the world (a geocoder) rather than against other samples.
+
+\textbf{Concurrent work on over- and under-asking.} Our over-asking finding is not new in kind. Ambig-DS \citep{stoisser2026ambigds} reports that
+permissive prompts induce over-asking on clear data-science tasks while conservative prompts induce silent defaulting on ambiguous ones;
+LHAW \citep{pu2026lhaw} builds underspecified long-horizon tasks at configurable severity; and computer-use agents show the opposite failure,
+pressing ahead regardless of feasibility or context \citep{shayegani2026blindact}. Value-of-information approaches decide when to ask from the
+expected improvement in task reward and the cost of asking \citep{nguyenhien2026revoir,dong2026voi}. Our study adds one data point from
+asynchronous document intake, where a question costs a round trip to a remote sender.
 
 \textbf{Asking for clarification.} Ambiguity-aware QA \citep{min2020ambigqa} and robot planners that ask for help under uncertainty
 \citep{ren2023robots} study when to ask. Agent benchmarks with human-in-the-loop interaction, such as $\tau$-bench \citep{yao2024taubench},
@@ -242,6 +251,17 @@ automation is lost. A free-form ``question'' field conflates blocking and non-bl
 the value. Separating the two in the output schema is a one-line change, works across model sizes, and makes a small model the economical choice.
 External verification should target what the model cannot see (for example, a geocoder confirming an address exists) rather than re-deriving what it already reports.
 
+\textbf{What this study does not show.} The baseline prompt was written by the author for the production system, so it may invite
+questions more than a carefully tuned prompt would; the size of the blocking-flag effect should be read against that. The verifier comparison
+was also unfavourable to external checks by construction: every planted defect was visible in the order text, so a model reading the text could
+see it as well as any checker. And a schema that tells the agent what counts as blocking measures instruction-following, not whether the agent
+can work out what matters.
+
+\textbf{Open questions.} Two follow-ups would turn this pilot into a test of general claims. (1) \emph{Consequence-sensitivity:} describe
+the action and its consequences without naming which fields matter, and measure whether agents ask more about the fields that actually
+block it. (2) \emph{Observability:} test whether external grounding (a geocoder, an arithmetic check) adds signal beyond self-report only
+for defects that cannot be seen in the input, using real documents with natural errors and several model families.
+
 \textbf{Limitations.} The orders are synthetic, written by the author's generator from templates, so their language is less varied than real traffic;
 the defects are explicit, which likely explains the ceiling on detection, and subtler defects (a plausible but wrong suite, a weight implied only by a part
 number) remain to be tested. One region, one business context per order, and one prompt family are studied. Acceptable truck sets are the author's judgment,
@@ -252,7 +272,8 @@ was proposed after the pilot showed over-asking; it is evaluated on the full ben
 \section{Conclusion}
 On a paired benchmark built from a deployed freight agent, three current LLMs read messy multimodal orders nearly perfectly, never invent missing
 addresses and catch every defect. What limits them is asking too much. Letting the agent mark which questions block the action roughly triples safe
-automation at a few percent risk, while the agent's own report remains the best signal of when to ask.
+automation at a few percent risk, while the agent's own report remains the best signal of when to ask. Whether these
+patterns hold on real documents, across model families and without telling the agent what matters is the question for future work.
 
 \paragraph{Availability.} Benchmark, generator, harness, raw outputs and scoring:
 \url{https://github.com/HaqAnsar/ask-or-act}.
