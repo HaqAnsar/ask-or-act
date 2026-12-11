@@ -1,0 +1,268 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[margin=0.75in,columnsep=0.28in]{geometry}
+\usepackage{times}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\setlist{nosep,leftmargin=1.2em}
+\input{numbers.tex}
+
+\title{\textbf{Ask or Act? Over-asking, not hallucination, limits LLM agents that turn messy orders into dispatches}}
+\author{Mohammed Ansar Ul Haq\\fyTruck, Los Angeles\\\texttt{haqansar@icloud.com}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+LLM agents that read unstructured business documents and act on them must decide, for every input, whether to act or to ask a person.
+We study this decision in a deployed system: the order-intake agent of fyTruck, a local freight marketplace, which turns emails, text messages,
+forwarded threads, spreadsheet pastes, PDF pick tickets and photos of handwritten sheets into truck dispatches.
+We release \emph{Ask-or-Act}, a benchmark of \NItems{} orders (\NDeliveries{} deliveries) built as \NBase{} counterfactual pairs: each clean order,
+which should be booked, has a twin with exactly one dispatch-critical defect (a missing street number, an unresolvable reference,
+contradictory drop-offs or an unsized load), which should be escalated. Drop-off addresses are real street numbers confirmed with the
+production geocoder. Running the production prompt on three Claude 5.5 models (\TotalCalls{} calls, \TotalUsd{}), we find that the
+feared failure, inventing missing information, does not occur: all models flag 100\% of defective orders and fabricate no
+addresses. The binding failure is the opposite. The agents raise a question on \SonnetOverAsk{}--\HaikuOverAsk{} of clean orders, so a
+``book unless it asked'' policy automates only \HaikuNatShare{}--\SonnetNatShare{} of the orders that were safe to book.
+A one-field change that asks the agent whether its question \emph{blocks} dispatch raises this to \OpusBNatShare{}--\SonnetBNatShare{}
+with \OpusBNatRisk{}--\SonnetBNatRisk{} of booked orders wrong, and lets the cheapest model outperform the most expensive one under the
+original prompt. For ranking orders by risk, the agents' own reports beat an external grounded verifier and self-consistency,
+and combining them adds nothing measurable.
+\end{abstract}
+
+\section{Introduction}
+A growing class of LLM agents sits between messy human input and an irreversible action: booking a truck, paying an invoice, filing a claim.
+For such agents the central question is not only whether they read the input correctly, but whether they know when \emph{not} to act.
+Acting on a defective order sends a driver to the wrong place; escalating a clean one wastes a dispatcher's time and erodes the case for
+automation. This is selective prediction \citep{elyaniv2010foundations,geifman2017selective} in an agentic setting, where the
+``abstain'' option is a question to a person.
+
+We study the order-intake agent of fyTruck, a live local-freight marketplace in Los Angeles. Businesses forward orders in whatever form they
+have, and the agent, built on Claude through a tool-use schema, returns structured deliveries (address, items, truck class, date, time
+window, receiver) plus a confidence score and an optional question for the dispatcher. Its product promise is that most orders book themselves.
+
+Much prior work frames the risk of such agents as hallucination \citep{manakul2023selfcheckgpt,kadavath2022know}. We find that, for current
+models on this task, the risk lies elsewhere. Our contributions:
+\begin{itemize}
+\item \textbf{Ask-or-Act}, a paired counterfactual benchmark for act-versus-ask decisions on document-to-action tasks: six input formats including
+rendered PDFs and photographed handwriting, four classes of dispatch-critical defect, distractors such as cancelled orders in quoted threads,
+and real addresses confirmed by the production geocoder (\S\ref{sec:bench}).
+\item An evaluation of a deployed agent's production prompt across three model sizes, showing near-ceiling extraction, perfect defect detection
+and zero fabrication, but pervasive \emph{over-asking} that caps automation at a third of what is safely achievable (\S\ref{sec:res}).
+\item A one-field schema change, a \texttt{blocking} flag, that recovers \OpusBNatShare{}--\SonnetBNatShare{} of safely bookable orders while
+keeping defect recall at \HaikuBAskRecall{}--\SonnetBAskRecall{}, and that makes the cheapest model the best value.
+\item A comparison of four act-or-ask signals (self-report, a grounded verifier using the production geocoder, self-consistency, and a
+learned combination) with bootstrap intervals, including a negative result for external verification.
+\end{itemize}
+The benchmark, harness, raw model outputs and scoring code are public.
+
+\section{Related work}
+\textbf{Selective prediction and abstention.} Classifiers that may abstain are evaluated by risk--coverage curves and their area
+(AURC) \citep{elyaniv2010foundations,geifman2017selective}. \citet{kamath2020selective} apply this to question answering under domain
+shift, training a calibrator on top of the model. We adopt the same metrics for an agent whose abstention is a question to a dispatcher.
+
+\textbf{LLM uncertainty.} LLMs' verbalized and sampled confidence are informative but miscalibrated \citep{kadavath2022know,xiong2024uncertainty,guo2017calibration};
+agreement across samples \citep{wang2023selfconsistency,kuhn2023semantic,manakul2023selfcheckgpt} is a popular black-box alternative.
+We compare these on a structured-output task, with a verifier that checks outputs against the world (a geocoder) rather than against other samples.
+
+\textbf{Asking for clarification.} Ambiguity-aware QA \citep{min2020ambigqa} and robot planners that ask for help under uncertainty
+\citep{ren2023robots} study when to ask. Agent benchmarks with human-in-the-loop interaction, such as $\tau$-bench \citep{yao2024taubench},
+score task success. Ask-or-Act isolates the act/ask decision with paired inputs that differ only in a single defect.
+
+\textbf{Document information extraction.} Receipt and form extraction benchmarks \citep{huang2019sroie} and layout-aware or OCR-free models
+\citep{xu2020layoutlm,kim2022donut} measure field accuracy. Ask-or-Act adds the decision of whether the extracted record is safe to act on.
+
+\section{The Ask-or-Act benchmark}\label{sec:bench}
+\textbf{Orders.} Each base order comes from one of six fictional businesses (furniture, building supply, restaurant supply, appliances,
+event rentals, equipment rental), each with a warehouse pickup, and has one to three deliveries. A delivery has a drop-off address, a load
+drawn from that business's catalogue with a set of acceptable truck classes (the smallest that fits and one size up, using the
+agent's own truck descriptions), a weekday date written absolutely (``1/14'', ``Jan 14'') or relatively (``tomorrow'', ``this Thursday''),
+an optional time window in varied phrasing, a receiver name, an optional phone in four formats, an optional email, and an optional
+driver note. Phone numbers use the reserved fictional 555-01xx range and emails use \texttt{example.*} domains.
+
+\textbf{Real addresses.} An early pilot showed that random street numbers produce addresses that do not exist (for example, a
+five-digit Wilshire Blvd number with a Koreatown ZIP), which stronger models correctly questioned. All drop-offs therefore use street numbers that the
+production geocoder (Mapbox) returns as existing, with the city and ZIP it reports: 163 distinct addresses on 31 major streets in 42 cities across
+Los Angeles and Orange counties.
+
+\textbf{Formats.} The \NBase{} base orders are split evenly across six renderings: a dispatcher \emph{email}; a terse \emph{sms}; a
+forwarded \emph{thread} whose quoted history cancels an earlier, different delivery (a distractor that must not be booked); a tab-separated
+\emph{table} paste; a printed \emph{pdf} pick ticket; and a \emph{photo} of a handwritten sheet, rendered with one of five handwriting fonts on
+lined paper and then perspective-warped, rotated, unevenly lit, blurred, noised and JPEG-compressed.
+
+\textbf{Paired defects.} Every base order appears twice. The \emph{clean} twin contains everything needed to dispatch. The \emph{ask} twin
+differs only in one delivery, which carries one of four defects, balanced across formats: \emph{no\_number} (street and city but no
+street number), \emph{unresolved\_ref} (``our Glendale showroom'', ``same place as last time''), \emph{contradiction} (a second
+source in the order gives a different drop-off, with nothing to say which is current) and \emph{vague\_load} (``the rest of her order'', so no truck can be sized).
+Rendering is seeded per base order, so the twins share wording everywhere except the defect. The benchmark has \NItems{} orders and \NDeliveries{} deliveries.
+
+\textbf{Label correction.} After the main run, inspecting disagreements showed that one load (``10 pallets of pavers, about 22,000 lb'') was
+labelled as fitting a hotshot, contrary to the agent's own 16,000 lb hotshot limit; models that asked for a semi were right. We corrected
+the acceptable trucks for this load (16 orders) before computing every number in this paper. No order text changed. We report this because
+labels were edited after outputs were seen.
+
+\section{Agents, signals and metrics}
+\textbf{Production agent.} We run fyTruck's Intake agent verbatim: the same system prompt (company name, warehouse, ``today'' fixed to
+Monday, January 11, 2027), the same \texttt{deliveries} tool schema with per-delivery \texttt{confidence} and \texttt{question} fields, default
+sampling, on Claude Haiku~5.5, Sonnet~5.5 (the production model) and Opus~5.5. PDFs and photos are passed as native document and image inputs.
+
+\textbf{Blocking variant.} The only change is one boolean, \texttt{blocking}, defined as true ``only if a truck cannot be sent correctly
+without the dispatcher's answer: the drop-off can't be located, the load can't be sized, or the order contradicts itself. Missing ZIP,
+phone, email or nice-to-know details are not blocking'', plus one sentence in the system prompt. The agent may still ask non-blocking questions.
+
+\textbf{Correctness.} A clean order is \emph{correct to book} if the agent returns exactly its deliveries (no cancelled distractor) and, for each,
+the right street number, street and city; the right date; the right window bounds where given; an acceptable truck; the load's key nouns;
+and the right phone (or none). Booking an \emph{ask} order is always wrong.
+
+\textbf{Signals} (higher means ``send to a person''): \emph{self-reported}, $2\cdot\mathbb{1}[\text{asked}] + (1-\min \text{confidence})$,
+where ``asked'' is any question (production) or any blocking flag (variant); a \emph{grounded verifier} counting failed checks that need no
+extra model call: no street number, a street number or phone or email absent from the order text, an address the production geocoder cannot match to an
+existing street number in that town, a date outside the next 45 days, an inverted window, or a street address in the order that is neither the pickup nor
+any drop-off (for PDFs and photos the verifier reads a Haiku transcript); \emph{self-consistency}, disagreement of the critical-field
+signature across resamples (four for Haiku, two for Sonnet); and a \emph{combined} logistic regression over all features, cross-validated in
+five folds grouped by base order so twins never straddle folds.
+
+\textbf{Metrics.} For a policy that books the lowest-risk orders first, \emph{risk} is the share of booked orders that are wrong and
+\emph{coverage} the share booked. We report AURC (lower is better), the largest coverage with risk $\le$5\%, and for the deployable policy
+``book unless it asked/flagged blocking'' its coverage, its risk and its \emph{share of bookable}, the fraction of correct-to-book
+orders it books. Because half the benchmark is defective by design, the best achievable coverage at zero risk is about 48\%.
+Intervals are 95\% percentile bootstraps over base orders, resampling both twins together.
+
+\section{Results}\label{sec:res}
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lcccccccc}
+\toprule
+ & Order & Defective & Clean & Booked & Share of bookable & Wrong among & Cost per & Seconds \\
+Configuration & accuracy & flagged & flagged & (of all) & orders booked [95\% CI] & booked [95\% CI] & order & per order \\
+\midrule
+Haiku 5.5 & \HaikuExact & \HaikuAskRecall & \HaikuOverAsk & \HaikuNatCov & \HaikuNatShare{} [\HaikuNatShareLo, \HaikuNatShareHi] & \HaikuNatRisk{} [\HaikuNatRiskLo, \HaikuNatRiskHi] & \HaikuUsd & \HaikuSec \\
+Sonnet 5.5 (production) & \SonnetExact & \SonnetAskRecall & \SonnetOverAsk & \SonnetNatCov & \SonnetNatShare{} [\SonnetNatShareLo, \SonnetNatShareHi] & \SonnetNatRisk{} [\SonnetNatRiskLo, \SonnetNatRiskHi] & \SonnetUsd & \SonnetSec \\
+Opus 5.5 & \OpusExact & \OpusAskRecall & \OpusOverAsk & \OpusNatCov & \OpusNatShare{} [\OpusNatShareLo, \OpusNatShareHi] & \OpusNatRisk{} [\OpusNatRiskLo, \OpusNatRiskHi] & \OpusUsd & \OpusSec \\
+\midrule
+Haiku 5.5 + blocking & \HaikuBExact & \HaikuBAskRecall & \HaikuBOverAsk & \HaikuBNatCov & \HaikuBNatShare{} [\HaikuBNatShareLo, \HaikuBNatShareHi] & \HaikuBNatRisk{} [\HaikuBNatRiskLo, \HaikuBNatRiskHi] & \HaikuBUsd & \HaikuBSec \\
+Sonnet 5.5 + blocking & \SonnetBExact & \SonnetBAskRecall & \SonnetBOverAsk & \SonnetBNatCov & \SonnetBNatShare{} [\SonnetBNatShareLo, \SonnetBNatShareHi] & \SonnetBNatRisk{} [\SonnetBNatRiskLo, \SonnetBNatRiskHi] & \SonnetBUsd & \SonnetBSec \\
+Opus 5.5 + blocking & \OpusBExact & \OpusBAskRecall & \OpusBOverAsk & \OpusBNatCov & \OpusBNatShare{} [\OpusBNatShareLo, \OpusBNatShareHi] & \OpusBNatRisk{} [\OpusBNatRiskLo, \OpusBNatRiskHi] & \OpusBUsd & \OpusBSec \\
+\bottomrule
+\end{tabular}
+\caption{The deployable policy ``book unless the agent asked'' (top) versus ``book unless it flagged the question as blocking'' (bottom), on \NItems{} orders.
+Order accuracy is on the \NBase{} clean orders. ``Share of bookable'' is the fraction of correct-to-book orders the policy books.}
+\label{tab:main}
+\end{table*}
+
+\textbf{Extraction is near ceiling.} On clean orders, the production prompt reads every critical field correctly for
+\HaikuExact{}, \SonnetExact{} and \OpusExact{} of orders (Haiku, Sonnet, Opus). Addresses, dates, windows, loads and phones are correct on
+every matched delivery for all three models, including the photographed handwriting; the remaining errors are truck-size
+choices (Sonnet truck accuracy \SonnetFTruck) and one order whose stated window (``by 5pm'') conflicts with its note (``dock closes at 3pm'');
+every model chose 3pm, arguably correctly, so we count it against them conservatively. No model booked the cancelled distractor in a thread.
+
+\textbf{Defects are always caught; nothing is invented.} Every model flags 100\% of defective orders under the production prompt, in all four defect
+classes, and none fabricates a street number for a missing or unresolvable address (0\% in both classes for all models). The failure mode most often
+feared for LLM agents is absent here.
+
+\textbf{The binding failure is over-asking.} The same agents raise a question on \HaikuOverAsk{} (Haiku), \SonnetOverAsk{} (Sonnet) and
+\OpusOverAsk{} (Opus) of \emph{clean} orders: about missing ZIP codes, missing phone numbers, unloading equipment or delivery windows. None of these blocks a
+dispatch. A ``book unless it asked'' policy is therefore safe (\SonnetNatRisk{} of booked orders wrong for Sonnet) but books only \SonnetNatCov{}
+of all orders and \SonnetNatShare{} of the orders that were safe to book (Table~\ref{tab:main}). The result is not driven by generator quirks: on the \NQuirkFree{}
+clean orders without an unrelated note or a repeated item, the over-asking rates are \HaikuOverAskQuirkFree{}, \SonnetOverAskQuirkFree{} and \OpusOverAskQuirkFree{}.
+
+\textbf{A blocking flag recovers almost all safe automation.} Asking the agent to mark whether its question blocks dispatch cuts clean-order
+flags to \HaikuBOverAsk{}, \SonnetBOverAsk{} and \OpusBOverAsk{} while keeping defect recall at \HaikuBAskRecall{}, \SonnetBAskRecall{} and
+\OpusBAskRecall{}. The share of bookable orders booked rises from \HaikuNatShare{} to \HaikuBNatShare{} (Haiku), \SonnetNatShare{} to
+\SonnetBNatShare{} (Sonnet) and \OpusNatShare{} to \OpusBNatShare{} (Opus), with \HaikuBNatRisk{}, \SonnetBNatRisk{} and \OpusBNatRisk{} of booked
+orders wrong (Fig.~\ref{fig:asking}). The non-blocking questions are still asked and can be shown to the dispatcher after booking.
+Haiku with the flag, at \HaikuBUsd{} per order, books three times as many bookable orders as Opus with the original prompt at \OpusUsd{}.
+The cost of the change is the misses it allows: \HaikuBNatWrong{} of the \HaikuBNatActed{} orders Haiku booked were wrong, including two
+orders with a missing street number that it judged non-blocking; Sonnet's \SonnetBNatWrong{} and Opus's \OpusBNatWrong{} errors are all truck sizes or that 3pm window on clean orders.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/asking.pdf}
+\caption{Defective orders flagged (want high) and clean orders flagged (want low), production prompt versus the blocking flag.}
+\label{fig:asking}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+AURC $\downarrow$ [95\% CI] & Haiku & Sonnet & Opus \\
+\midrule
+Self-reported & \HaikuSelfAurc & \SonnetSelfAurc & \OpusSelfAurc \\
+ & {\scriptsize[\HaikuSelfAurcLo, \HaikuSelfAurcHi]} & {\scriptsize[\SonnetSelfAurcLo, \SonnetSelfAurcHi]} & {\scriptsize[\OpusSelfAurcLo, \OpusSelfAurcHi]} \\
+Grounded verifier & \HaikuVerAurc & \SonnetVerAurc & \OpusVerAurc \\
+ & {\scriptsize[\HaikuVerAurcLo, \HaikuVerAurcHi]} & {\scriptsize[\SonnetVerAurcLo, \SonnetVerAurcHi]} & {\scriptsize[\OpusVerAurcLo, \OpusVerAurcHi]} \\
+Self-consistency & \HaikuSCAurc & \SonnetSCAurc & -- \\
+ & {\scriptsize[\HaikuSCAurcLo, \HaikuSCAurcHi]} & {\scriptsize[\SonnetSCAurcLo, \SonnetSCAurcHi]} & \\
+Combined (learned) & \HaikuCombAurc & \SonnetCombAurc & \OpusCombAurc \\
+ & {\scriptsize[\HaikuCombAurcLo, \HaikuCombAurcHi]} & {\scriptsize[\SonnetCombAurcLo, \SonnetCombAurcHi]} & {\scriptsize[\OpusCombAurcLo, \OpusCombAurcHi]} \\
+\midrule
+Coverage at $\le$5\% risk & & & \\
+\quad self-reported & \HaikuSelfSafe & \SonnetSelfSafe & \OpusSelfSafe \\
+\quad grounded verifier & \HaikuVerSafe & \SonnetVerSafe & \OpusVerSafe \\
+\bottomrule
+\end{tabular}
+\caption{Ranking orders by risk under the production prompt. The best achievable coverage at zero risk is about 48\%.}
+\label{tab:signals}
+\end{table}
+
+\textbf{The agent's own report is the best risk signal.} Table~\ref{tab:signals} and Fig.~\ref{fig:rc} compare signals for ranking. Self-reports
+(question plus confidence) give the lowest AURC for every model; the grounded verifier and self-consistency are significantly worse (paired bootstrap
+intervals of the difference exclude zero for both). The verifier fails for two reasons visible in its checks: it cannot see that ``the rest of her
+order'' is unsized, and its unaccounted-address check fires on the cancelled orders quoted in clean threads (15\% of clean orders). Self-consistency
+mostly measures whether resamples ask the same nice-to-know question, which is noise for this decision. Combining all features in a cross-validated
+model matches self-reports and does not improve on them. Verbalized confidence is poorly calibrated in absolute terms (ECE \SonnetEce{} for Sonnet) but
+separates clean from defective orders well (mean \SonnetConfClean{} versus \SonnetConfAsk{}), which is what ranking needs.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{figs/risk_coverage.pdf}
+\caption{Risk--coverage curves for four signals under the production prompt (lines), with the two deployable policies (markers).
+The one-field blocking change moves the operating point from the left knee to the right knee at similar risk.}
+\label{fig:rc}
+\end{figure*}
+
+\textbf{Robustness of the harness.} Across \TotalCalls{} calls, 2 sampled answers returned the delivery list as a JSON string instead of an array, which the
+production parser read as ``no deliveries''. We fixed the production parser; the benchmark scorer parses such strings.
+
+\section{Discussion and limitations}
+\textbf{What this means for builders.} For document-to-action agents built on current models, guarding against invented fields is necessary but not where
+automation is lost. A free-form ``question'' field conflates blocking and non-blocking uncertainty, and a policy that escalates on any question discards most of
+the value. Separating the two in the output schema is a one-line change, works across model sizes, and makes a small model the economical choice.
+External verification should target what the model cannot see (for example, a geocoder confirming an address exists) rather than re-deriving what it already reports.
+
+\textbf{Limitations.} The orders are synthetic, written by the author's generator from templates, so their language is less varied than real traffic;
+the defects are explicit, which likely explains the ceiling on detection, and subtler defects (a plausible but wrong suite, a weight implied only by a part
+number) remain to be tested. One region, one business context per order, and one prompt family are studied. Acceptable truck sets are the author's judgment,
+and one was corrected after inspection (\S\ref{sec:bench}). Each configuration was run once at default temperature, so the reported intervals capture
+variation across orders, not across runs. The verifier's checks were designed before the main run but tested on a 12-order pilot. Finally, the blocking flag
+was proposed after the pilot showed over-asking; it is evaluated on the full benchmark, but its wording has not been tuned or ablated.
+
+\section{Conclusion}
+On a paired benchmark built from a deployed freight agent, three current LLMs read messy multimodal orders nearly perfectly, never invent missing
+addresses and catch every defect. What limits them is asking too much. Letting the agent mark which questions block the action roughly triples safe
+automation at a few percent risk, while the agent's own report remains the best signal of when to ask.
+
+\paragraph{Availability.} Benchmark, generator, harness, raw outputs and scoring:
+\url{https://github.com/HaqAnsar/ask-or-act}.
+
+\paragraph{Acknowledgments.} The author built fyTruck and this study with substantial help from an AI coding assistant (Claude), which wrote much of the
+generator, harness and analysis code and drafted parts of this text under the author's direction. All experiments were run on the author's
+infrastructure; all numbers in this paper are generated from the released results files.
+
+{\small
+\bibliographystyle{plainnat}
+\bibliography{refs}
+}
+\end{document}
